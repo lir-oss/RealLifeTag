@@ -5,7 +5,6 @@ import androidx.compose.runtime.remember
 import com.example.reallifetag.model.LobbyData
 import com.example.reallifetag.model.PlayerNetworkState
 import com.example.reallifetag.model.Role
-import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -13,6 +12,8 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import platform.Foundation.*
+import platform.Foundation.create
+import platform.Foundation.dataUsingEncoding
 import kotlin.coroutines.resume
 
 class IosLobbyRepository : LobbyRepository {
@@ -33,16 +34,17 @@ class IosLobbyRepository : LobbyRepository {
             "headStartMinutes" to lobby.headStartMinutes,
             "pingIntervalMinutes" to lobby.pingIntervalMinutes,
             "players" to lobby.players.map { p ->
-                mapOf(
+                val pMap = mutableMapOf<String, Any?>(
                     "id" to p.deviceId,
                     "name" to p.nickname,
                     "role" to p.role.name,
                     "lat" to p.latitude,
                     "lng" to p.longitude,
-                    "isTagged" to p.isTagged,
-                    "lastPingLat" to p.lastPingLat,
-                    "lastPingLng" to p.lastPingLng
+                    "isTagged" to p.isTagged
                 )
+                if (p.lastPingLat != null) pMap["lastPingLat"] = p.lastPingLat
+                if (p.lastPingLng != null) pMap["lastPingLng"] = p.lastPingLng
+                pMap
             },
             "updatedAt" to currentTimeMillis()
         )
@@ -62,16 +64,17 @@ class IosLobbyRepository : LobbyRepository {
         updatedPlayers.add(player)
 
         val playersData = updatedPlayers.map { p ->
-            mapOf(
+            val pMap = mutableMapOf<String, Any?>(
                 "id" to p.deviceId,
                 "name" to p.nickname,
                 "role" to p.role.name,
                 "lat" to p.latitude,
                 "lng" to p.longitude,
-                "isTagged" to p.isTagged,
-                "lastPingLat" to p.lastPingLat,
-                "lastPingLng" to p.lastPingLng
+                "isTagged" to p.isTagged
             )
+            if (p.lastPingLat != null) pMap["lastPingLat"] = p.lastPingLat
+            if (p.lastPingLng != null) pMap["lastPingLng"] = p.lastPingLng
+            pMap
         }
         val body = mapOf(
             "fields" to mapOf(
@@ -91,16 +94,17 @@ class IosLobbyRepository : LobbyRepository {
             val currentLobby = fetchLobby(lobbyId) ?: return@runCatching
             val updatedPlayers = currentLobby.players.filter { it.deviceId != playerId }
             val playersData = updatedPlayers.map { p ->
-                mapOf(
+                val pMap = mutableMapOf<String, Any?>(
                     "id" to p.deviceId,
                     "name" to p.nickname,
                     "role" to p.role.name,
                     "lat" to p.latitude,
                     "lng" to p.longitude,
-                    "isTagged" to p.isTagged,
-                    "lastPingLat" to p.lastPingLat,
-                    "lastPingLng" to p.lastPingLng
+                    "isTagged" to p.isTagged
                 )
+                if (p.lastPingLat != null) pMap["lastPingLat"] = p.lastPingLat
+                if (p.lastPingLng != null) pMap["lastPingLng"] = p.lastPingLng
+                pMap
             }
             val body = mapOf(
                 "fields" to mapOf(
@@ -153,16 +157,17 @@ class IosLobbyRepository : LobbyRepository {
             }
         }
         val playersData = updatedPlayers.map { p ->
-            mapOf(
+            val pMap = mutableMapOf<String, Any?>(
                 "id" to p.deviceId,
                 "name" to p.nickname,
                 "role" to p.role.name,
                 "lat" to p.latitude,
                 "lng" to p.longitude,
-                "isTagged" to p.isTagged,
-                "lastPingLat" to p.lastPingLat,
-                "lastPingLng" to p.lastPingLng
+                "isTagged" to p.isTagged
             )
+            if (p.lastPingLat != null) pMap["lastPingLat"] = p.lastPingLat
+            if (p.lastPingLng != null) pMap["lastPingLng"] = p.lastPingLng
+            pMap
         }
         val body = mapOf(
             "fields" to mapOf(
@@ -176,7 +181,7 @@ class IosLobbyRepository : LobbyRepository {
 
     override suspend fun startMatch(lobbyId: String, players: List<PlayerNetworkState>): Result<Unit> = runCatching {
         val playersData = players.map { p ->
-            mapOf(
+            val pMap = mutableMapOf<String, Any?>(
                 "id" to p.deviceId,
                 "name" to p.nickname,
                 "role" to p.role.name,
@@ -184,6 +189,9 @@ class IosLobbyRepository : LobbyRepository {
                 "lng" to p.longitude,
                 "isTagged" to p.isTagged
             )
+            if (p.lastPingLat != null) pMap["lastPingLat"] = p.lastPingLat
+            if (p.lastPingLng != null) pMap["lastPingLng"] = p.lastPingLng
+            pMap
         }
         val body = mapOf(
             "fields" to mapOf(
@@ -209,7 +217,7 @@ class IosLobbyRepository : LobbyRepository {
 
     private suspend fun fetchLobby(lobbyId: String): LobbyData? {
         val jsonStr = httpGet("$baseUrl/$lobbyId") ?: return null
-        val docMap = parseJsonToMap(jsonStr) ?: return null
+        val docMap = parseJson(jsonStr) ?: return null
         val fields = docMap["fields"] as? Map<*, *> ?: return null
         val plainMap = extractFirestoreFields(fields)
         return parseLobby(lobbyId, plainMap)
@@ -217,7 +225,7 @@ class IosLobbyRepository : LobbyRepository {
 
     private suspend fun fetchAllLobbies(): List<LobbyData> {
         val jsonStr = httpGet(baseUrl) ?: return emptyList()
-        val rootMap = parseJsonToMap(jsonStr) ?: return emptyList()
+        val rootMap = parseJson(jsonStr) ?: return emptyList()
         val docs = rootMap["documents"] as? List<*> ?: emptyList<Any>()
         val now = currentTimeMillis()
 
@@ -254,7 +262,7 @@ class IosLobbyRepository : LobbyRepository {
             val id = pMap["id"]?.toString() ?: return@mapNotNull null
             val name = pMap["name"]?.toString() ?: "Player"
             val roleStr = pMap["role"]?.toString() ?: Role.RUNNER.name
-            val role = try { Role.valueOf(roleStr) } catch (_: Exception) { Role.RUNNER }
+            val role = try { Role.valueOf(roleStr) } catch (e: Exception) { Role.RUNNER }
             val lat = (pMap["lat"] as? Number)?.toDouble() ?: 0.0
             val lng = (pMap["lng"] as? Number)?.toDouble() ?: 0.0
             val isTagged = (pMap["isTagged"] as? Boolean) ?: false
@@ -351,39 +359,6 @@ class IosLobbyRepository : LobbyRepository {
         task.resume()
     }
 
-    @OptIn(ExperimentalForeignApi::class)
-    private fun parseJsonToMap(jsonStr: String): Map<String, Any?>? {
-        val data = (jsonStr as NSString).dataUsingEncoding(NSUTF8StringEncoding) ?: return null
-        val obj = NSJSONSerialization.JSONObjectWithData(data, 0u, null) ?: return null
-        return nsToKotlin(obj) as? Map<String, Any?>
-    }
-
-    private fun nsToKotlin(obj: Any?): Any? {
-        return when (obj) {
-            null, is NSNull -> null
-            is NSString -> obj.toString()
-            is NSNumber -> obj
-            is NSArray -> {
-                val list = mutableListOf<Any?>()
-                for (i in 0 until obj.count.toInt()) {
-                    list.add(nsToKotlin(obj.objectAtIndex(i.toULong())))
-                }
-                list
-            }
-            is NSDictionary -> {
-                val map = mutableMapOf<String, Any?>()
-                val keys = obj.allKeys
-                for (i in 0 until keys.count.toInt()) {
-                    val key = keys.objectAtIndex(i.toULong())?.toString() ?: continue
-                    val value = nsToKotlin(obj.objectForKey(key as NSString))
-                    map[key] = value
-                }
-                map
-            }
-            else -> obj.toString()
-        }
-    }
-
     private fun extractFirestoreFields(fieldsMap: Map<*, *>?): Map<String, Any?> {
         if (fieldsMap == null) return emptyMap()
         val result = mutableMapOf<String, Any?>()
@@ -448,6 +423,142 @@ class IosLobbyRepository : LobbyRepository {
             }
             else -> "\"" + value.toString().replace("\"", "\\\"") + "\""
         }
+    }
+}
+
+class SimpleJsonParser(private val src: String) {
+    private var i = 0
+
+    fun parse(): Any? {
+        skipWhitespace()
+        if (i >= src.length) return null
+        return parseValue()
+    }
+
+    private fun parseValue(): Any? {
+        skipWhitespace()
+        if (i >= src.length) return null
+        return when (src[i]) {
+            '{' -> parseObject()
+            '[' -> parseArray()
+            '"' -> parseString()
+            't', 'f' -> parseBoolean()
+            'n' -> parseNull()
+            else -> parseNumber()
+        }
+    }
+
+    private fun parseObject(): Map<String, Any?> {
+        val map = mutableMapOf<String, Any?>()
+        i++ // skip '{'
+        skipWhitespace()
+        if (i < src.length && src[i] == '}') {
+            i++
+            return map
+        }
+        while (i < src.length) {
+            skipWhitespace()
+            val key = parseString()
+            skipWhitespace()
+            if (i < src.length && src[i] == ':') i++ // skip ':'
+            val value = parseValue()
+            map[key] = value
+            skipWhitespace()
+            if (i < src.length && src[i] == ',') {
+                i++
+            } else if (i < src.length && src[i] == '}') {
+                i++
+                break
+            }
+        }
+        return map
+    }
+
+    private fun parseArray(): List<Any?> {
+        val list = mutableListOf<Any?>()
+        i++ // skip '['
+        skipWhitespace()
+        if (i < src.length && src[i] == ']') {
+            i++
+            return list
+        }
+        while (i < src.length) {
+            val value = parseValue()
+            list.add(value)
+            skipWhitespace()
+            if (i < src.length && src[i] == ',') {
+                i++
+            } else if (i < src.length && src[i] == ']') {
+                i++
+                break
+            }
+        }
+        return list
+    }
+
+    private fun parseString(): String {
+        i++ // skip opening '"'
+        val sb = StringBuilder()
+        while (i < src.length) {
+            val c = src[i++]
+            if (c == '"') break
+            if (c == '\\' && i < src.length) {
+                when (val esc = src[i++]) {
+                    '"' -> sb.append('"')
+                    '\\' -> sb.append('\\')
+                    'n' -> sb.append('\n')
+                    'r' -> sb.append('\r')
+                    't' -> sb.append('\t')
+                    else -> sb.append(esc)
+                }
+            } else {
+                sb.append(c)
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun parseBoolean(): Boolean {
+        return if (src.startsWith("true", i)) {
+            i += 4
+            true
+        } else {
+            i += 5
+            false
+        }
+    }
+
+    private fun parseNull(): Any? {
+        i += 4
+        return null
+    }
+
+    private fun parseNumber(): Number {
+        val start = i
+        if (i < src.length && (src[i] == '-' || src[i] == '+')) i++
+        while (i < src.length && (src[i].isDigit() || src[i] == '.' || src[i] == 'e' || src[i] == 'E' || src[i] == '-' || src[i] == '+')) {
+            i++
+        }
+        val numStr = src.substring(start, i)
+        return if (numStr.contains('.') || numStr.contains('e') || numStr.contains('E')) {
+            numStr.toDoubleOrNull() ?: 0.0
+        } else {
+            numStr.toLongOrNull() ?: 0L
+        }
+    }
+
+    private fun skipWhitespace() {
+        while (i < src.length && (src[i] == ' ' || src[i] == '\t' || src[i] == '\n' || src[i] == '\r')) {
+            i++
+        }
+    }
+}
+
+fun parseJson(jsonStr: String): Map<String, Any?>? {
+    return try {
+        SimpleJsonParser(jsonStr.trim()).parse() as? Map<String, Any?>
+    } catch (e: Exception) {
+        null
     }
 }
 
