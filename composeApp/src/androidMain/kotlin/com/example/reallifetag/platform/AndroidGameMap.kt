@@ -6,6 +6,7 @@ import android.graphics.Paint
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -110,26 +111,35 @@ actual fun GameMap(
 
     val gmsCameraTarget = GmsLatLng(cameraTarget.latitude, cameraTarget.longitude)
     val cameraPositionState = rememberCameraPositionState {
-        position = CameraPosition.fromLatLngZoom(gmsCameraTarget, targetZoom)
+        position = CameraPosition.Builder()
+            .target(gmsCameraTarget)
+            .zoom(targetZoom)
+            .bearing(targetBearing)
+            .build()
     }
+    var isMapLoaded by remember { mutableStateOf(false) }
 
-    LaunchedEffect(cameraTarget, targetZoom, targetBearing) {
-        try {
-            cameraPositionState.move(
-                CameraUpdateFactory.newCameraPosition(
-                    CameraPosition.Builder(cameraPositionState.position)
-                        .target(gmsCameraTarget)
-                        .zoom(targetZoom)
-                        .bearing(targetBearing)
-                        .build()
-                )
-            )
-        } catch (_: Exception) {}
+    LaunchedEffect(isMapLoaded, cameraTarget, targetZoom, targetBearing) {
+        val targetPosition = CameraPosition.Builder(cameraPositionState.position)
+            .target(gmsCameraTarget)
+            .zoom(targetZoom)
+            .bearing(targetBearing)
+            .build()
+        if (isMapLoaded) {
+            try {
+                cameraPositionState.move(CameraUpdateFactory.newCameraPosition(targetPosition))
+            } catch (_: Exception) {
+                cameraPositionState.position = targetPosition
+            }
+        } else {
+            cameraPositionState.position = targetPosition
+        }
     }
 
     GoogleMap(
         modifier = modifier,
         cameraPositionState = cameraPositionState,
+        onMapLoaded = { isMapLoaded = true },
         properties = MapProperties(isMyLocationEnabled = false),
         uiSettings = MapUiSettings(
             zoomControlsEnabled = false,
@@ -169,16 +179,25 @@ actual fun GameMap(
                         isTeammate -> greenTeammateIcon
                         else -> redEnemyIcon
                     }
-                    val pos = if (isYou || p.role == Role.HUNTER || p.isLiveExposed) p.latLng else (p.lastPingLocation ?: p.latLng)
+                    // Live location for self, teammates, hunters, or exposed runners; ping location for hidden runners
+                    val pos = if (isYou || isTeammate || p.role == Role.HUNTER || p.isLiveExposed) p.latLng else (p.lastPingLocation ?: p.latLng)
                     val alpha = if (isYou || p.role == Role.HUNTER || p.isLiveExposed || isTeammate) 1.0f else pingAlpha
+                    val gmsPos = GmsLatLng(pos.latitude, pos.longitude)
 
-                    Marker(
-                        state = MarkerState(position = GmsLatLng(pos.latitude, pos.longitude)),
-                        icon = icon ?: BitmapDescriptorFactory.defaultMarker(),
-                        alpha = alpha,
-                        title = if (isYou) "${p.name} (You)" else "${p.name} (${if (isTeammate) "Teammate" else "Enemy"})",
-                        snippet = if (isYou) "Your Live Location" else if (isTeammate) "Teammate Location" else "Last Known Location"
-                    )
+                    key(p.id) {
+                        val markerState = remember { MarkerState(position = gmsPos) }
+                        LaunchedEffect(gmsPos) {
+                            markerState.position = gmsPos
+                        }
+
+                        Marker(
+                            state = markerState,
+                            icon = icon ?: BitmapDescriptorFactory.defaultMarker(),
+                            alpha = alpha,
+                            title = if (isYou) "${p.name} (You)" else "${p.name} (${if (isTeammate) "Teammate" else "Enemy"})",
+                            snippet = if (isYou) "Your Live Location" else if (isTeammate) "Teammate Location" else "Last Known Location"
+                        )
+                    }
                 }
             }
         }

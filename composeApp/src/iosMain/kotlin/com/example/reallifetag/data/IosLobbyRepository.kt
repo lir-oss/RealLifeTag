@@ -148,7 +148,12 @@ class IosLobbyRepository : LobbyRepository {
         if (!success) error("Failed to update player state")
     }
 
-    override suspend fun startMatch(lobbyId: String, players: List<PlayerNetworkState>): Result<Unit> = runCatching {
+    override suspend fun startMatch(
+        lobbyId: String,
+        players: List<PlayerNetworkState>,
+        matchCenterLat: Double,
+        matchCenterLng: Double
+    ): Result<Unit> = runCatching {
         val playersData = players.map { toPlayerMap(it) }
         val body = mapOf(
             "fields" to mapOf(
@@ -156,12 +161,14 @@ class IosLobbyRepository : LobbyRepository {
                 "isHeadStartSkipped" to toFirestoreField(false),
                 "isMatchEnded" to toFirestoreField(false),
                 "winnerText" to toFirestoreField(""),
+                "matchCenterLat" to toFirestoreField(matchCenterLat),
+                "matchCenterLng" to toFirestoreField(matchCenterLng),
                 "players" to toFirestoreField(playersData),
                 "playerStates" to toFirestoreField(emptyMap<String, Any>()),
                 "updatedAt" to toFirestoreField(currentTimeMillis())
             )
         )
-        val url = "$baseUrl/$lobbyId?updateMask.fieldPaths=isMatchStarted&updateMask.fieldPaths=isHeadStartSkipped&updateMask.fieldPaths=isMatchEnded&updateMask.fieldPaths=winnerText&updateMask.fieldPaths=players&updateMask.fieldPaths=playerStates&updateMask.fieldPaths=updatedAt"
+        val url = "$baseUrl/$lobbyId?updateMask.fieldPaths=isMatchStarted&updateMask.fieldPaths=isHeadStartSkipped&updateMask.fieldPaths=isMatchEnded&updateMask.fieldPaths=winnerText&updateMask.fieldPaths=matchCenterLat&updateMask.fieldPaths=matchCenterLng&updateMask.fieldPaths=players&updateMask.fieldPaths=playerStates&updateMask.fieldPaths=updatedAt"
         val success = httpPatch(url, toJson(body))
         if (!success) error("Failed to start match")
     }

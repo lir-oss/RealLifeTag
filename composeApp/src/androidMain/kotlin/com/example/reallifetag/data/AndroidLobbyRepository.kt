@@ -171,13 +171,20 @@ class AndroidLobbyRepository : LobbyRepository {
         ).await()
     }
 
-    override suspend fun startMatch(lobbyId: String, players: List<PlayerNetworkState>): Result<Unit> = runCatching {
+    override suspend fun startMatch(
+        lobbyId: String,
+        players: List<PlayerNetworkState>,
+        matchCenterLat: Double,
+        matchCenterLng: Double
+    ): Result<Unit> = runCatching {
         db.collection("lobbies").document(lobbyId).update(
             mapOf(
                 "isMatchStarted" to true,
                 "isHeadStartSkipped" to false,
                 "isMatchEnded" to false,
                 "winnerText" to "",
+                "matchCenterLat" to matchCenterLat,
+                "matchCenterLng" to matchCenterLng,
                 "players" to players.map { toPlayerMap(it) },
                 "playerStates" to emptyMap<String, Any>(),
                 "updatedAt" to System.currentTimeMillis()

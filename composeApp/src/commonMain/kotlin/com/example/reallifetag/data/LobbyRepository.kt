@@ -21,7 +21,12 @@ interface LobbyRepository {
         lastPingLat: Double?,
         lastPingLng: Double?
     ): Result<Unit>
-    suspend fun startMatch(lobbyId: String, players: List<PlayerNetworkState>): Result<Unit>
+    suspend fun startMatch(
+        lobbyId: String,
+        players: List<PlayerNetworkState>,
+        matchCenterLat: Double,
+        matchCenterLng: Double
+    ): Result<Unit>
     suspend fun skipHeadStart(lobbyId: String): Result<Unit>
     suspend fun endMatch(lobbyId: String, winnerText: String): Result<Unit>
     suspend fun resetLobbyForRematch(lobbyId: String, players: List<PlayerNetworkState>): Result<Unit>

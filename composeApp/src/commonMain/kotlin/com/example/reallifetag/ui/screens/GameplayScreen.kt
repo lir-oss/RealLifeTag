@@ -292,49 +292,12 @@ fun GameplayScreen(
                 targetZoom = targetZoom,
                 targetBearing = targetBearing,
                 isMapLockedToHeading = isMapLockedToHeading,
-                players = players,
+                players = players.toList(),
                 myDeviceId = myDeviceId,
                 myRole = myRole,
                 isHeadStart = isHeadStart,
                 pingAlpha = pingAlpha
             )
-
-            // Center Player Pointer with Sight Cone
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                // Field-of-View Sight Cone
-                Canvas(modifier = Modifier.size(64.dp)) {
-                    val center = Offset(size.width / 2f, size.height / 2f)
-                    val coneRadius = size.width * 0.45f
-                    val arcAngle = 50f
-
-                    val coneAngle = if (isMapLockedToHeading) -90f else (deviceHeading - 90f)
-
-                    drawArc(
-                        color = Color(0x6629B6F6),
-                        startAngle = coneAngle - (arcAngle / 2f),
-                        sweepAngle = arcAngle,
-                        useCenter = true,
-                        size = androidx.compose.ui.geometry.Size(coneRadius * 2f, coneRadius * 2f),
-                        topLeft = Offset(center.x - coneRadius, center.y - coneRadius)
-                    )
-                }
-
-                // Center Player Dot Pointer
-                Box(
-                    modifier = Modifier
-                        .size(12.dp)
-                        .background(Color(0xFF29B6F6), shape = CircleShape)
-                        .border(1.dp, Color.White, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Canvas(modifier = Modifier.size(4.dp)) {
-                        drawCircle(color = Color.White)
-                    }
-                }
-            }
 
             // Enlarge / Collapse Map Button
             IconButton(

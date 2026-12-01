@@ -62,6 +62,7 @@ actual fun GameMap(
 ) {
     val delegate = remember { IosMapDelegate() }
     val isMyRoleRunner = myRole == Role.RUNNER
+    val playersSnapshot = players.toList()
 
     UIKitView(
         modifier = modifier,
@@ -76,9 +77,10 @@ actual fun GameMap(
             }
         },
         update = { mapView ->
-            // Update Camera Position & Orientation
+            // Keep Camera Strictly Centered on the Middle of the Zone
             val centerCoord = CLLocationCoordinate2DMake(cameraTarget.latitude, cameraTarget.longitude)
-            val distance = (zoneRadiusMeters * 4.0).coerceAtLeast(500.0)
+            val baseDistance = (zoneRadiusMeters * 4.0).coerceAtLeast(500.0)
+            val distance = if (targetZoom > 0f) baseDistance else baseDistance
             val heading = if (isMapLockedToHeading) targetBearing.toDouble() else 0.0
             val camera = MKMapCamera.cameraLookingAtCenterCoordinate(
                 centerCoordinate = centerCoord,
@@ -96,7 +98,7 @@ actual fun GameMap(
 
             // Update Player Annotations
             mapView.removeAnnotations(mapView.annotations)
-            players.forEach { p ->
+            playersSnapshot.forEach { p ->
                 if (!p.isTagged) {
                     val isYou = (p.id == myDeviceId || p.id == "6")
                     val isTeammate = (p.role == myRole)
@@ -109,7 +111,7 @@ actual fun GameMap(
                     }
 
                     if (showMarker) {
-                        val pos = if (isYou || p.role == Role.HUNTER || p.isLiveExposed) p.latLng else (p.lastPingLocation ?: p.latLng)
+                        val pos = if (isYou || isTeammate || p.role == Role.HUNTER || p.isLiveExposed) p.latLng else (p.lastPingLocation ?: p.latLng)
                         val annotation = MKPointAnnotation().apply {
                             setCoordinate(CLLocationCoordinate2DMake(pos.latitude, pos.longitude))
                             setTitle(if (isYou) "${p.name} (You)" else "${p.name} (${if (isTeammate) "Teammate" else "Enemy"})")

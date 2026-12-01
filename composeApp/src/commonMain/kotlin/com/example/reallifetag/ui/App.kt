@@ -319,6 +319,9 @@ fun TagGameApp() {
     }
 
     fun startLobbyMatch() {
+        val currentHostLoc = userLocation ?: players.find { it.id == myDeviceId || it.id == "6" }?.latLng ?: matchCenter
+        matchCenter = currentHostLoc
+
         winnerText = ""
         zoneShrinkBanner = ""
         totalGameSeconds = matchDurationMinutes * 60
@@ -338,10 +341,12 @@ fun TagGameApp() {
 
             for (i in players.indices) {
                 val assignedRole = roles[i]
+                val updatedLatLng = if (players[i].id == myDeviceId && userLocation != null) userLocation!! else players[i].latLng
                 players[i] = players[i].copy(
                     role = assignedRole,
+                    latLng = updatedLatLng,
                     isTagged = false,
-                    lastPingLocation = if (headStartMinutes <= 0 && assignedRole == Role.RUNNER) players[i].latLng else null,
+                    lastPingLocation = if (headStartMinutes <= 0 && assignedRole == Role.RUNNER) updatedLatLng else null,
                     secondsOutsideZone = 0,
                     isLiveExposed = false
                 )
@@ -350,11 +355,13 @@ fun TagGameApp() {
 
         if (!isTestMatchMode && currentLobbyId.isNotBlank() && isHost) {
             val snapshotPlayers = players.map { PlayerNetworkState.fromPlayer(it, it.id == myDeviceId) }
+            val centerLat = currentHostLoc.latitude
+            val centerLng = currentHostLoc.longitude
             scope.launch {
-                val res = lobbyRepository.startMatch(currentLobbyId, snapshotPlayers)
+                val res = lobbyRepository.startMatch(currentLobbyId, snapshotPlayers, centerLat, centerLng)
                 if (res.isFailure) {
                     delay(500L)
-                    lobbyRepository.startMatch(currentLobbyId, snapshotPlayers)
+                    lobbyRepository.startMatch(currentLobbyId, snapshotPlayers, centerLat, centerLng)
                 }
             }
         }
@@ -386,6 +393,7 @@ fun TagGameApp() {
                 players.addAll(parsedList)
 
                 if (lobby.isMatchStarted && !lobby.isMatchEnded && stage == GameStage.LOBBY) {
+                    matchCenter = LatLng(lobby.matchCenterLat, lobby.matchCenterLng)
                     matchDurationMinutes = lobby.matchDuration
                     headStartMinutes = lobby.headStartMinutes
                     pingIntervalMinutes = lobby.pingIntervalMinutes
@@ -549,6 +557,11 @@ fun TagGameApp() {
             lobbyRepository.observeLobby(currentLobbyId).collect { lobby ->
                 if (lobby == null) return@collect
 
+                val syncedCenter = LatLng(lobby.matchCenterLat, lobby.matchCenterLng)
+                if (!isHost && matchCenter != syncedCenter) {
+                    matchCenter = syncedCenter
+                }
+
                 if (lobby.isHeadStartSkipped && stage == GameStage.HEAD_START) {
                     transitionToActiveGame(pushSkipToRemote = false)
                 }
@@ -566,6 +579,8 @@ fun TagGameApp() {
                                 players[idx].lastPingLocation
                             }
                         )
+                    } else {
+                        players.add(pNet.toPlayer())
                     }
                 }
 
