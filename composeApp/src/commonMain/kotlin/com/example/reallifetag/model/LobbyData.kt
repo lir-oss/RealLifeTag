@@ -11,6 +11,8 @@ data class LobbyData(
     val matchCenterLng: Double,
     val isMatchStarted: Boolean = false,
     val isHeadStartSkipped: Boolean = false,
+    val isMatchEnded: Boolean = false,
+    val winnerText: String = "",
     val headStartMinutes: Int = 3,
     val pingIntervalMinutes: Int = 2,
     val players: List<PlayerNetworkState> = emptyList(),

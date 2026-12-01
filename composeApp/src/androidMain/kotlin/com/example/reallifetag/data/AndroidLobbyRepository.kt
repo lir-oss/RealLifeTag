@@ -14,6 +14,23 @@ import kotlinx.coroutines.tasks.await
 class AndroidLobbyRepository : LobbyRepository {
     private val db = FirebaseFirestore.getInstance()
 
+    private fun safePlayerKey(playerId: String): String =
+        "p_" + playerId.map { if (it.isLetterOrDigit() || it == '_') it else '_' }.joinToString("")
+
+    private fun toPlayerMap(p: PlayerNetworkState): Map<String, Any?> {
+        val map = mutableMapOf<String, Any?>(
+            "id" to p.deviceId,
+            "name" to p.nickname,
+            "role" to p.role.name,
+            "lat" to p.latitude,
+            "lng" to p.longitude,
+            "isTagged" to p.isTagged
+        )
+        if (p.lastPingLat != null) map["lastPingLat"] = p.lastPingLat
+        if (p.lastPingLng != null) map["lastPingLng"] = p.lastPingLng
+        return map
+    }
+
     override suspend fun createLobby(lobby: LobbyData): Result<Unit> = runCatching {
         val lobbyData = mapOf(
             "lobbyId" to lobby.lobbyId,
@@ -26,18 +43,12 @@ class AndroidLobbyRepository : LobbyRepository {
             "matchCenterLng" to lobby.matchCenterLng,
             "isMatchStarted" to lobby.isMatchStarted,
             "isHeadStartSkipped" to lobby.isHeadStartSkipped,
+            "isMatchEnded" to lobby.isMatchEnded,
+            "winnerText" to lobby.winnerText,
             "headStartMinutes" to lobby.headStartMinutes,
             "pingIntervalMinutes" to lobby.pingIntervalMinutes,
-            "players" to lobby.players.map { p ->
-                mapOf(
-                    "id" to p.deviceId,
-                    "name" to p.nickname,
-                    "role" to p.role.name,
-                    "lat" to p.latitude,
-                    "lng" to p.longitude,
-                    "isTagged" to p.isTagged
-                )
-            },
+            "players" to lobby.players.map { toPlayerMap(it) },
+            "playerStates" to emptyMap<String, Any>(),
             "updatedAt" to System.currentTimeMillis()
         )
         db.collection("lobbies").document(lobby.lobbyId).set(lobbyData).await()
@@ -55,18 +66,13 @@ class AndroidLobbyRepository : LobbyRepository {
             val updated = rawPlayers.mapNotNull { it as? Map<*, *> }
                 .filter { it["id"]?.toString() != player.deviceId }
                 .toMutableList()
-
-            updated.add(
+            updated.add(toPlayerMap(player))
+            db.collection("lobbies").document(lobbyId).update(
                 mapOf(
-                    "id" to player.deviceId,
-                    "name" to player.nickname,
-                    "role" to player.role.name,
-                    "lat" to player.latitude,
-                    "lng" to player.longitude,
-                    "isTagged" to player.isTagged
+                    "players" to updated,
+                    "updatedAt" to System.currentTimeMillis()
                 )
-            )
-            db.collection("lobbies").document(lobbyId).update("players", updated).await()
+            ).await()
         }
     }
 
@@ -79,7 +85,12 @@ class AndroidLobbyRepository : LobbyRepository {
                 val rawPlayers = doc.get("players") as? List<*> ?: emptyList<Any>()
                 val updated = rawPlayers.mapNotNull { it as? Map<*, *> }
                     .filter { it["id"]?.toString() != playerId }
-                db.collection("lobbies").document(lobbyId).update("players", updated).await()
+                db.collection("lobbies").document(lobbyId).update(
+                    mapOf(
+                        "players" to updated,
+                        "updatedAt" to System.currentTimeMillis()
+                    )
+                ).await()
             }
         }
     }
@@ -95,6 +106,7 @@ class AndroidLobbyRepository : LobbyRepository {
                 val list = snapshot.documents.mapNotNull { doc ->
                     val data = doc.data ?: return@mapNotNull null
                     val isMatchStarted = data["isMatchStarted"] as? Boolean ?: false
+                    val isMatchEnded = data["isMatchEnded"] as? Boolean ?: false
                     val rawPlayers = data["players"] as? List<*> ?: emptyList<Any>()
                     val hostName = data["hostName"] as? String ?: ""
                     val updatedAt = (data["updatedAt"] as? Number)?.toLong() ?: 0L
@@ -104,10 +116,14 @@ class AndroidLobbyRepository : LobbyRepository {
                         val pName = pMap["name"] as? String ?: ""
                         pName.contains("(Host)") || (hostName.isNotBlank() && pName.startsWith(hostName))
                     }
-                    val isStale = (updatedAt > 0L && (now - updatedAt) > 30 * 60 * 1000L)
+                    val isStale = (updatedAt > 0L && (now - updatedAt) > 60 * 60 * 1000L)
 
-                    if (isMatchStarted || rawPlayers.isEmpty() || !hasHost || isStale) {
+                    // Only clean up abandoned or stale lobbies; never delete active matches
+                    if (rawPlayers.isEmpty() || !hasHost || isStale) {
                         try { db.collection("lobbies").document(doc.id).delete() } catch (_: Exception) {}
+                        return@mapNotNull null
+                    }
+                    if (isMatchStarted || isMatchEnded) {
                         return@mapNotNull null
                     }
                     parseLobby(doc.id, data)
@@ -138,61 +154,96 @@ class AndroidLobbyRepository : LobbyRepository {
         lastPingLat: Double?,
         lastPingLng: Double?
     ): Result<Unit> = runCatching {
-        val doc = db.collection("lobbies").document(lobbyId).get().await()
-        if (doc != null && doc.exists()) {
-            val rawList = doc.get("players") as? List<*> ?: emptyList<Any>()
-            val updated = rawList.map { item ->
-                val map = (item as? Map<*, *>)?.toMutableMap() ?: mutableMapOf<Any?, Any?>()
-                if (map["id"]?.toString() == playerId) {
-                    map["lat"] = lat
-                    map["lng"] = lng
-                    map["isTagged"] = isTagged
-                    if (lastPingLat != null) map["lastPingLat"] = lastPingLat
-                    if (lastPingLng != null) map["lastPingLng"] = lastPingLng
-                }
-                map
-            }
-            db.collection("lobbies").document(lobbyId).update("players", updated).await()
-        }
+        val stateMap = mutableMapOf<String, Any>(
+            "id" to playerId,
+            "lat" to lat,
+            "lng" to lng,
+            "isTagged" to isTagged
+        )
+        if (lastPingLat != null) stateMap["lastPingLat"] = lastPingLat
+        if (lastPingLng != null) stateMap["lastPingLng"] = lastPingLng
+
+        db.collection("lobbies").document(lobbyId).update(
+            mapOf(
+                "playerStates.${safePlayerKey(playerId)}" to stateMap,
+                "updatedAt" to System.currentTimeMillis()
+            )
+        ).await()
     }
 
     override suspend fun startMatch(lobbyId: String, players: List<PlayerNetworkState>): Result<Unit> = runCatching {
-        val playersData = players.map { p ->
-            mapOf(
-                "id" to p.deviceId,
-                "name" to p.nickname,
-                "role" to p.role.name,
-                "lat" to p.latitude,
-                "lng" to p.longitude,
-                "isTagged" to p.isTagged
-            )
-        }
         db.collection("lobbies").document(lobbyId).update(
             mapOf(
                 "isMatchStarted" to true,
-                "players" to playersData
+                "isHeadStartSkipped" to false,
+                "isMatchEnded" to false,
+                "winnerText" to "",
+                "players" to players.map { toPlayerMap(it) },
+                "playerStates" to emptyMap<String, Any>(),
+                "updatedAt" to System.currentTimeMillis()
             )
         ).await()
     }
 
     override suspend fun skipHeadStart(lobbyId: String): Result<Unit> = runCatching {
-        db.collection("lobbies").document(lobbyId).update("isHeadStartSkipped", true).await()
+        db.collection("lobbies").document(lobbyId).update(
+            mapOf(
+                "isHeadStartSkipped" to true,
+                "updatedAt" to System.currentTimeMillis()
+            )
+        ).await()
+    }
+
+    override suspend fun endMatch(lobbyId: String, winnerText: String): Result<Unit> = runCatching {
+        db.collection("lobbies").document(lobbyId).update(
+            mapOf(
+                "isMatchEnded" to true,
+                "winnerText" to winnerText,
+                "updatedAt" to System.currentTimeMillis()
+            )
+        ).await()
+    }
+
+    override suspend fun resetLobbyForRematch(lobbyId: String, players: List<PlayerNetworkState>): Result<Unit> = runCatching {
+        db.collection("lobbies").document(lobbyId).update(
+            mapOf(
+                "isMatchStarted" to false,
+                "isHeadStartSkipped" to false,
+                "isMatchEnded" to false,
+                "winnerText" to "",
+                "players" to players.map { toPlayerMap(it) },
+                "playerStates" to emptyMap<String, Any>(),
+                "updatedAt" to System.currentTimeMillis()
+            )
+        ).await()
     }
 
     private fun parseLobby(docId: String, data: Map<String, Any?>?): LobbyData? {
         if (data == null) return null
         val rawPlayers = data["players"] as? List<*> ?: emptyList<Any>()
+        val playerStates = data["playerStates"] as? Map<*, *>
+
         val parsedPlayers = rawPlayers.mapNotNull { item ->
             val pMap = item as? Map<*, *> ?: return@mapNotNull null
             val id = pMap["id"]?.toString() ?: return@mapNotNull null
             val name = pMap["name"]?.toString() ?: "Player"
             val roleStr = pMap["role"]?.toString() ?: Role.RUNNER.name
             val role = try { Role.valueOf(roleStr) } catch (_: Exception) { Role.RUNNER }
-            val lat = (pMap["lat"] as? Number)?.toDouble() ?: 0.0
-            val lng = (pMap["lng"] as? Number)?.toDouble() ?: 0.0
-            val isTagged = (pMap["isTagged"] as? Boolean) ?: false
-            val lastPingLat = (pMap["lastPingLat"] as? Number)?.toDouble()
-            val lastPingLng = (pMap["lastPingLng"] as? Number)?.toDouble()
+
+            val stateOverride = (playerStates?.get(safePlayerKey(id)) as? Map<*, *>)
+                ?: playerStates?.values?.firstOrNull { (it as? Map<*, *>)?.get("id")?.toString() == id } as? Map<*, *>
+
+            val lat = (stateOverride?.get("lat") as? Number)?.toDouble()
+                ?: (pMap["lat"] as? Number)?.toDouble() ?: 0.0
+            val lng = (stateOverride?.get("lng") as? Number)?.toDouble()
+                ?: (pMap["lng"] as? Number)?.toDouble() ?: 0.0
+            val isTagged = (stateOverride?.get("isTagged") as? Boolean)
+                ?: (pMap["isTagged"] as? Boolean) ?: false
+            val lastPingLat = (stateOverride?.get("lastPingLat") as? Number)?.toDouble()
+                ?: (pMap["lastPingLat"] as? Number)?.toDouble()
+            val lastPingLng = (stateOverride?.get("lastPingLng") as? Number)?.toDouble()
+                ?: (pMap["lastPingLng"] as? Number)?.toDouble()
+
             PlayerNetworkState(
                 deviceId = id,
                 nickname = name,
@@ -217,6 +268,8 @@ class AndroidLobbyRepository : LobbyRepository {
             matchCenterLng = (data["matchCenterLng"] as? Number)?.toDouble() ?: -122.4194,
             isMatchStarted = (data["isMatchStarted"] as? Boolean) ?: false,
             isHeadStartSkipped = (data["isHeadStartSkipped"] as? Boolean) ?: false,
+            isMatchEnded = (data["isMatchEnded"] as? Boolean) ?: false,
+            winnerText = (data["winnerText"] as? String) ?: "",
             headStartMinutes = (data["headStartMinutes"] as? Number)?.toInt() ?: 3,
             pingIntervalMinutes = (data["pingIntervalMinutes"] as? Number)?.toInt() ?: 2,
             players = parsedPlayers,

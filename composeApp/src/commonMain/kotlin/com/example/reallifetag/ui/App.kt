@@ -25,6 +25,7 @@ import com.example.reallifetag.model.LobbyData
 import com.example.reallifetag.model.Player
 import com.example.reallifetag.model.PlayerNetworkState
 import com.example.reallifetag.model.Role
+import com.example.reallifetag.platform.currentTimeMillis
 import com.example.reallifetag.platform.rememberAppPreferences
 import com.example.reallifetag.platform.rememberAudioHaptics
 import com.example.reallifetag.platform.rememberBackgroundGameTimer
@@ -178,6 +179,8 @@ fun TagGameApp() {
             if (lobby != null) {
                 matchCenter = LatLng(lobby.matchCenterLat, lobby.matchCenterLng)
                 matchDurationMinutes = lobby.matchDuration
+                headStartMinutes = lobby.headStartMinutes
+                pingIntervalMinutes = lobby.pingIntervalMinutes
                 zoneSizeMeters = lobby.zoneSize
                 isZoneShrinkEnabled = lobby.isZoneShrinkEnabled
 
@@ -190,7 +193,7 @@ fun TagGameApp() {
 
                 totalGameSeconds = matchDurationMinutes * 60
                 headStartSeconds = headStartMinutes * 60
-                currentPingTimer = pingIntervalSeconds
+                currentPingTimer = pingIntervalMinutes * 60
                 zoneRadiusMeters = zoneSizeMeters.toFloat()
                 zoneShrinkCount = 0
 
@@ -259,12 +262,68 @@ fun TagGameApp() {
         stage = if (headStartMinutes > 0) GameStage.HEAD_START else GameStage.ACTIVE_GAME
     }
 
+    fun transitionToActiveGame(pushSkipToRemote: Boolean = false) {
+        if (stage == GameStage.ACTIVE_GAME) return
+        headStartSeconds = 0
+        totalGameSeconds = matchDurationMinutes * 60
+        currentPingTimer = pingIntervalMinutes * 60
+        zoneRadiusMeters = zoneSizeMeters.toFloat()
+        zoneShrinkCount = 0
+
+        val snapshot = players.toList()
+        for (i in snapshot.indices) {
+            if (i < players.size && players[i].role == Role.RUNNER) {
+                players[i] = players[i].copy(lastPingLocation = players[i].latLng)
+            }
+        }
+        stage = GameStage.ACTIVE_GAME
+
+        if (!isTestMatchMode && currentLobbyId.isNotBlank()) {
+            scope.launch {
+                if (pushSkipToRemote && isHost) {
+                    val res = lobbyRepository.skipHeadStart(currentLobbyId)
+                    if (res.isFailure) {
+                        delay(500L)
+                        lobbyRepository.skipHeadStart(currentLobbyId)
+                    }
+                }
+                val myP = players.find { it.id == myDeviceId || it.id == "6" }
+                if (myP != null && myP.role == Role.RUNNER) {
+                    lobbyRepository.updatePlayerLocation(
+                        lobbyId = currentLobbyId,
+                        playerId = myDeviceId,
+                        lat = myP.latLng.latitude,
+                        lng = myP.latLng.longitude,
+                        isTagged = myP.isTagged,
+                        lastPingLat = myP.lastPingLocation?.latitude,
+                        lastPingLng = myP.lastPingLocation?.longitude
+                    )
+                }
+            }
+        }
+    }
+
+    fun triggerGameOverForAll(resultMessage: String, pushToRemote: Boolean = true) {
+        if (stage == GameStage.GAME_OVER) return
+        winnerText = resultMessage
+        stage = GameStage.GAME_OVER
+        if (pushToRemote && !isTestMatchMode && currentLobbyId.isNotBlank()) {
+            scope.launch {
+                val res = lobbyRepository.endMatch(currentLobbyId, resultMessage)
+                if (res.isFailure) {
+                    delay(500L)
+                    lobbyRepository.endMatch(currentLobbyId, resultMessage)
+                }
+            }
+        }
+    }
+
     fun startLobbyMatch() {
         winnerText = ""
         zoneShrinkBanner = ""
         totalGameSeconds = matchDurationMinutes * 60
         headStartSeconds = headStartMinutes * 60
-        currentPingTimer = pingIntervalSeconds
+        currentPingTimer = pingIntervalMinutes * 60
         zoneRadiusMeters = zoneSizeMeters.toFloat()
         zoneShrinkCount = 0
 
@@ -278,10 +337,11 @@ fun TagGameApp() {
             roles.shuffle()
 
             for (i in players.indices) {
+                val assignedRole = roles[i]
                 players[i] = players[i].copy(
-                    role = roles[i],
+                    role = assignedRole,
                     isTagged = false,
-                    lastPingLocation = null,
+                    lastPingLocation = if (headStartMinutes <= 0 && assignedRole == Role.RUNNER) players[i].latLng else null,
                     secondsOutsideZone = 0,
                     isLiveExposed = false
                 )
@@ -289,8 +349,13 @@ fun TagGameApp() {
         }
 
         if (!isTestMatchMode && currentLobbyId.isNotBlank() && isHost) {
+            val snapshotPlayers = players.map { PlayerNetworkState.fromPlayer(it, it.id == myDeviceId) }
             scope.launch {
-                lobbyRepository.startMatch(currentLobbyId, players.map { PlayerNetworkState.fromPlayer(it, it.id == myDeviceId) })
+                val res = lobbyRepository.startMatch(currentLobbyId, snapshotPlayers)
+                if (res.isFailure) {
+                    delay(500L)
+                    lobbyRepository.startMatch(currentLobbyId, snapshotPlayers)
+                }
             }
         }
 
@@ -320,122 +385,157 @@ fun TagGameApp() {
                 players.clear()
                 players.addAll(parsedList)
 
-                if (lobby.isMatchStarted && stage == GameStage.LOBBY) {
+                if (lobby.isMatchStarted && !lobby.isMatchEnded && stage == GameStage.LOBBY) {
                     matchDurationMinutes = lobby.matchDuration
                     headStartMinutes = lobby.headStartMinutes
                     pingIntervalMinutes = lobby.pingIntervalMinutes
                     zoneSizeMeters = lobby.zoneSize
+                    isZoneShrinkEnabled = lobby.isZoneShrinkEnabled
 
                     totalGameSeconds = lobby.matchDuration * 60
-                    headStartSeconds = lobby.headStartMinutes * 60
                     currentPingTimer = lobby.pingIntervalMinutes * 60
                     zoneRadiusMeters = lobby.zoneSize.toFloat()
                     zoneShrinkCount = 0
 
-                    stage = if (lobby.headStartMinutes > 0) GameStage.HEAD_START else GameStage.ACTIVE_GAME
+                    if (lobby.headStartMinutes <= 0 || lobby.isHeadStartSkipped) {
+                        headStartSeconds = 0
+                        for (i in players.indices) {
+                            if (players[i].role == Role.RUNNER && players[i].lastPingLocation == null) {
+                                players[i] = players[i].copy(lastPingLocation = players[i].latLng)
+                            }
+                        }
+                        stage = GameStage.ACTIVE_GAME
+                    } else {
+                        headStartSeconds = lobby.headStartMinutes * 60
+                        stage = GameStage.HEAD_START
+                    }
                 }
             }
         }
     }
 
-    // Active Match Ticker Loop
-    LaunchedEffect(stage) {
-        if (stage == GameStage.HEAD_START || stage == GameStage.ACTIVE_GAME) {
+    val inMatch = (stage == GameStage.HEAD_START || stage == GameStage.ACTIVE_GAME)
+
+    // Active Match Ticker Loop (uses wall-clock elapsed deltas so phones stay synchronized)
+    LaunchedEffect(inMatch) {
+        if (inMatch) {
+            var lastTickMs = currentTimeMillis()
+            var zeroWaitSeconds = 0
             while (stage == GameStage.HEAD_START || stage == GameStage.ACTIVE_GAME) {
-                delay(1000L)
+                delay(500L)
+                val now = currentTimeMillis()
+                val elapsed = ((now - lastTickMs) / 1000L).toInt().coerceAtLeast(0)
+                if (elapsed <= 0) continue
+                lastTickMs += elapsed * 1000L
+
                 if (stage == GameStage.HEAD_START) {
-                    if (headStartSeconds > 0) {
-                        headStartSeconds--
-                    }
+                    headStartSeconds = (headStartSeconds - elapsed).coerceAtLeast(0)
                     if (headStartSeconds <= 0) {
-                        stage = GameStage.ACTIVE_GAME
-                        val initialList = players.toList()
-                        for (i in initialList.indices) {
-                            if (i < players.size && players[i].role == Role.RUNNER) {
-                                players[i] = players[i].copy(lastPingLocation = players[i].latLng)
-                            }
-                        }
+                        transitionToActiveGame(pushSkipToRemote = isHost)
+                        zeroWaitSeconds = 0
                     }
                 } else if (stage == GameStage.ACTIVE_GAME) {
                     if (totalGameSeconds > 0) {
-                        totalGameSeconds--
-                        currentPingTimer--
+                        totalGameSeconds = (totalGameSeconds - elapsed).coerceAtLeast(0)
+                        currentPingTimer -= elapsed
 
                         // Check Zone Shrink (2 times total during match, each by 15% if enabled)
-                        if (isZoneShrinkEnabled && zoneShrinkCount < 2) {
-                            val totalMatchSeconds = matchDurationMinutes * 60
-                            val elapsedSeconds = totalMatchSeconds - totalGameSeconds
+                        val totalMatchSeconds = matchDurationMinutes * 60
+                        val elapsedMatchSeconds = totalMatchSeconds - totalGameSeconds
+                        while (isZoneShrinkEnabled && zoneShrinkCount < 2) {
                             val threshold = (totalMatchSeconds / 3) * (zoneShrinkCount + 1)
-                            if (elapsedSeconds >= threshold) {
+                            if (elapsedMatchSeconds >= threshold) {
                                 zoneRadiusMeters = (zoneRadiusMeters * 0.85f).coerceAtLeast(30f)
                                 zoneShrinkCount++
                                 audioHaptics.playShrinkSound()
                                 zoneShrinkBanner = "⚠️ ZONE SHRUNK! Radius is now ${zoneRadiusMeters.toInt()}m"
+                            } else {
+                                break
                             }
                         }
 
                         // Check Ping Trigger (Every X min)
+                        val pingIntervalSecs = (pingIntervalMinutes * 60).coerceAtLeast(10)
                         if (currentPingTimer <= 0) {
+                            while (currentPingTimer <= 0) {
+                                currentPingTimer += pingIntervalSecs
+                            }
                             val pingSnapshot = players.toList()
                             for (i in pingSnapshot.indices) {
                                 if (i < players.size && players[i].role == Role.RUNNER && !players[i].isTagged) {
                                     players[i] = players[i].copy(lastPingLocation = players[i].latLng)
                                 }
                             }
-                            currentPingTimer = pingIntervalSeconds
-                        }
-
-                        // Check Outside Zone Rule (30s out = Auto-tagged)
-                        val zoneSnapshot = players.toList()
-                        for (i in zoneSnapshot.indices) {
-                            if (i < players.size) {
-                                val p = zoneSnapshot[i]
-                                if (p.role == Role.RUNNER && !p.isTagged) {
-                                    val dist = distanceInMeters(p.latLng, matchCenter)
-                                    if (dist > zoneRadiusMeters) {
-                                        val newSec = p.secondsOutsideZone + 1
-                                        val autoTagged = newSec >= 30
-                                        players[i] = p.copy(
-                                            secondsOutsideZone = newSec,
-                                            isLiveExposed = true,
-                                            isTagged = if (autoTagged) true else p.isTagged
+                            if (!isTestMatchMode && currentLobbyId.isNotBlank()) {
+                                val myP = players.find { it.id == myDeviceId || it.id == "6" }
+                                if (myP != null && myP.role == Role.RUNNER && !myP.isTagged) {
+                                    scope.launch {
+                                        lobbyRepository.updatePlayerLocation(
+                                            lobbyId = currentLobbyId,
+                                            playerId = myDeviceId,
+                                            lat = myP.latLng.latitude,
+                                            lng = myP.latLng.longitude,
+                                            isTagged = myP.isTagged,
+                                            lastPingLat = myP.latLng.latitude,
+                                            lastPingLng = myP.latLng.longitude
                                         )
-                                        if (autoTagged) {
-                                            if (currentLobbyId.isNotBlank() && !isTestMatchMode) {
-                                                scope.launch {
-                                                    lobbyRepository.updatePlayerLocation(
-                                                        lobbyId = currentLobbyId,
-                                                        playerId = p.id,
-                                                        lat = p.latLng.latitude,
-                                                        lng = p.latLng.longitude,
-                                                        isTagged = true,
-                                                        lastPingLat = p.lastPingLocation?.latitude,
-                                                        lastPingLng = p.lastPingLocation?.longitude
-                                                    )
-                                                }
-                                            }
-                                            if (p.id == myDeviceId || p.id == "6") {
-                                                winnerText = "TAGGED! You stayed outside the zone for 30 seconds."
-                                                stage = GameStage.GAME_OVER
-                                            }
-                                        }
-                                    } else {
-                                        if (p.secondsOutsideZone != 0 || p.isLiveExposed) {
-                                            players[i] = p.copy(secondsOutsideZone = 0, isLiveExposed = false)
-                                        }
                                     }
                                 }
                             }
                         }
+                    }
 
-                        // Check Win Conditions
-                        val activeRunners = players.count { it.role == Role.RUNNER && !it.isTagged }
-                        if (activeRunners == 0 && players.isNotEmpty()) {
-                            winnerText = "HUNTERS WIN! All runners captured."
-                            stage = GameStage.GAME_OVER
-                        } else if (totalGameSeconds <= 0) {
-                            winnerText = "RUNNERS WIN! Time expired with free runners remaining."
-                            stage = GameStage.GAME_OVER
+                    // Check Outside Zone Rule (30s out = Auto-tagged)
+                    val zoneSnapshot = players.toList()
+                    for (i in zoneSnapshot.indices) {
+                        if (i < players.size) {
+                            val p = zoneSnapshot[i]
+                            if (p.role == Role.RUNNER && !p.isTagged && (isTestMatchMode || p.id == myDeviceId || p.id == "6")) {
+                                val dist = distanceInMeters(p.latLng, matchCenter)
+                                if (dist > zoneRadiusMeters) {
+                                    val newSec = p.secondsOutsideZone + elapsed
+                                    val autoTagged = newSec >= 30
+                                    val updatedPlayer = p.copy(
+                                        secondsOutsideZone = newSec,
+                                        isLiveExposed = true,
+                                        isTagged = if (autoTagged) true else p.isTagged
+                                    )
+                                    players[i] = updatedPlayer
+                                    if (autoTagged && currentLobbyId.isNotBlank() && !isTestMatchMode) {
+                                        scope.launch {
+                                            lobbyRepository.updatePlayerLocation(
+                                                lobbyId = currentLobbyId,
+                                                playerId = p.id,
+                                                lat = updatedPlayer.latLng.latitude,
+                                                lng = updatedPlayer.latLng.longitude,
+                                                isTagged = true,
+                                                lastPingLat = updatedPlayer.lastPingLocation?.latitude,
+                                                lastPingLng = updatedPlayer.lastPingLocation?.longitude
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    if (p.secondsOutsideZone != 0 || p.isLiveExposed) {
+                                        players[i] = p.copy(secondsOutsideZone = 0, isLiveExposed = false)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Check Win Conditions (game ends together for everyone)
+                    val activeRunners = players.count { it.role == Role.RUNNER && !it.isTagged }
+                    if (activeRunners == 0 && players.isNotEmpty()) {
+                        triggerGameOverForAll("HUNTERS WIN! All runners captured.", pushToRemote = true)
+                    } else if (totalGameSeconds <= 0) {
+                        if (isHost || isTestMatchMode) {
+                            triggerGameOverForAll("RUNNERS WIN! Time expired with free runners remaining.", pushToRemote = true)
+                        } else {
+                            // Wait briefly for host's authoritative endMatch signal; fallback after 5s
+                            zeroWaitSeconds += elapsed
+                            if (zeroWaitSeconds >= 5) {
+                                triggerGameOverForAll("RUNNERS WIN! Time expired with free runners remaining.", pushToRemote = true)
+                            }
                         }
                     }
                 }
@@ -444,12 +544,13 @@ fun TagGameApp() {
     }
 
     // Real-time snapshot listener for player updates during ACTIVE_GAME and HEAD_START
-    LaunchedEffect(stage, currentLobbyId) {
-        if ((stage == GameStage.HEAD_START || stage == GameStage.ACTIVE_GAME) && currentLobbyId.isNotBlank() && !isTestMatchMode) {
+    LaunchedEffect(inMatch, currentLobbyId) {
+        if (inMatch && currentLobbyId.isNotBlank() && !isTestMatchMode) {
             lobbyRepository.observeLobby(currentLobbyId).collect { lobby ->
                 if (lobby == null) return@collect
+
                 if (lobby.isHeadStartSkipped && stage == GameStage.HEAD_START) {
-                    stage = GameStage.ACTIVE_GAME
+                    transitionToActiveGame(pushSkipToRemote = false)
                 }
 
                 for (pNet in lobby.players) {
@@ -459,8 +560,26 @@ fun TagGameApp() {
                         players[idx] = players[idx].copy(
                             latLng = LatLng(pNet.latitude, pNet.longitude),
                             isTagged = pNet.isTagged,
-                            lastPingLocation = if (pNet.lastPingLat != null && pNet.lastPingLng != null) LatLng(pNet.lastPingLat, pNet.lastPingLng) else players[idx].lastPingLocation
+                            lastPingLocation = if (pNet.lastPingLat != null && pNet.lastPingLng != null) {
+                                LatLng(pNet.lastPingLat, pNet.lastPingLng)
+                            } else {
+                                players[idx].lastPingLocation
+                            }
                         )
+                    }
+                }
+
+                if (lobby.isMatchEnded && stage != GameStage.GAME_OVER) {
+                    val msg = lobby.winnerText.ifBlank {
+                        val active = players.count { it.role == Role.RUNNER && !it.isTagged }
+                        if (active == 0) "HUNTERS WIN! All runners captured."
+                        else "RUNNERS WIN! Time expired with free runners remaining."
+                    }
+                    triggerGameOverForAll(msg, pushToRemote = false)
+                } else if (stage == GameStage.ACTIVE_GAME) {
+                    val activeRunners = players.count { it.role == Role.RUNNER && !it.isTagged }
+                    if (activeRunners == 0 && players.isNotEmpty()) {
+                        triggerGameOverForAll("HUNTERS WIN! All runners captured.", pushToRemote = true)
                     }
                 }
             }
@@ -468,7 +587,7 @@ fun TagGameApp() {
     }
 
     // Keep "You" updated with live GPS user location and push live location during active game
-    LaunchedEffect(userLocation) {
+    LaunchedEffect(inMatch, userLocation) {
         userLocation?.let { loc ->
             val index = players.indexOfFirst { it.id == myDeviceId || it.id == "6" }
             if (index != -1) {
@@ -635,9 +754,10 @@ fun TagGameApp() {
                             if (index != -1) {
                                 val p = players[index].copy(isTagged = true)
                                 players[index] = p
+                                val allTaggedNow = players.count { it.role == Role.RUNNER && !it.isTagged } == 0
                                 if (currentLobbyId.isNotBlank() && !isTestMatchMode) {
                                     scope.launch {
-                                        lobbyRepository.updatePlayerLocation(
+                                        val updateRes = lobbyRepository.updatePlayerLocation(
                                             lobbyId = currentLobbyId,
                                             playerId = playerId,
                                             lat = p.latLng.latitude,
@@ -646,17 +766,36 @@ fun TagGameApp() {
                                             lastPingLat = p.lastPingLocation?.latitude,
                                             lastPingLng = p.lastPingLocation?.longitude
                                         )
+                                        if (updateRes.isFailure) {
+                                            delay(500L)
+                                            lobbyRepository.updatePlayerLocation(
+                                                lobbyId = currentLobbyId,
+                                                playerId = playerId,
+                                                lat = p.latLng.latitude,
+                                                lng = p.latLng.longitude,
+                                                isTagged = true,
+                                                lastPingLat = p.lastPingLocation?.latitude,
+                                                lastPingLng = p.lastPingLocation?.longitude
+                                            )
+                                        }
+                                        if (allTaggedNow) {
+                                            val endRes = lobbyRepository.endMatch(currentLobbyId, "HUNTERS WIN! All runners captured.")
+                                            if (endRes.isFailure) {
+                                                delay(500L)
+                                                lobbyRepository.endMatch(currentLobbyId, "HUNTERS WIN! All runners captured.")
+                                            }
+                                        }
                                     }
+                                }
+                                if (allTaggedNow) {
+                                    triggerGameOverForAll("HUNTERS WIN! All runners captured.", pushToRemote = false)
                                 }
                             }
                         },
                         onResetHome = { leaveCurrentLobby() },
                         onSkipHeadStart = {
-                            stage = GameStage.ACTIVE_GAME
-                            if (isHost && currentLobbyId.isNotBlank() && !isTestMatchMode) {
-                                scope.launch {
-                                    lobbyRepository.skipHeadStart(currentLobbyId)
-                                }
+                            if (isHost) {
+                                transitionToActiveGame(pushSkipToRemote = true)
                             }
                         }
                     )
@@ -669,8 +808,10 @@ fun TagGameApp() {
                     onPlayAgain = {
                         totalGameSeconds = matchDurationMinutes * 60
                         headStartSeconds = headStartMinutes * 60
-                        currentPingTimer = pingIntervalSeconds
+                        currentPingTimer = pingIntervalMinutes * 60
                         zoneRadiusMeters = zoneSizeMeters.toFloat()
+                        zoneShrinkCount = 0
+                        zoneShrinkBanner = ""
                         winnerText = ""
 
                         for (i in players.indices) {
@@ -680,6 +821,13 @@ fun TagGameApp() {
                                 secondsOutsideZone = 0,
                                 isLiveExposed = false
                             )
+                        }
+
+                        if (isHost && currentLobbyId.isNotBlank() && !isTestMatchMode) {
+                            val resetPlayers = players.map { PlayerNetworkState.fromPlayer(it, it.id == myDeviceId) }
+                            scope.launch {
+                                lobbyRepository.resetLobbyForRematch(currentLobbyId, resetPlayers)
+                            }
                         }
 
                         stage = GameStage.LOBBY

@@ -5,6 +5,7 @@ import androidx.compose.runtime.remember
 import com.example.reallifetag.model.LobbyData
 import com.example.reallifetag.model.PlayerNetworkState
 import com.example.reallifetag.model.Role
+import com.example.reallifetag.platform.currentTimeMillis
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -19,6 +20,23 @@ import kotlin.coroutines.resume
 class IosLobbyRepository : LobbyRepository {
     private val baseUrl = "https://firestore.googleapis.com/v1/projects/real-life-tag/databases/(default)/documents/lobbies"
 
+    private fun safePlayerKey(playerId: String): String =
+        "p_" + playerId.map { if (it.isLetterOrDigit() || it == '_') it else '_' }.joinToString("")
+
+    private fun toPlayerMap(p: PlayerNetworkState): Map<String, Any?> {
+        val pMap = mutableMapOf<String, Any?>(
+            "id" to p.deviceId,
+            "name" to p.nickname,
+            "role" to p.role.name,
+            "lat" to p.latitude,
+            "lng" to p.longitude,
+            "isTagged" to p.isTagged
+        )
+        if (p.lastPingLat != null) pMap["lastPingLat"] = p.lastPingLat
+        if (p.lastPingLng != null) pMap["lastPingLng"] = p.lastPingLng
+        return pMap
+    }
+
     override suspend fun createLobby(lobby: LobbyData): Result<Unit> = runCatching {
         val lobbyData = mapOf(
             "lobbyId" to lobby.lobbyId,
@@ -31,21 +49,12 @@ class IosLobbyRepository : LobbyRepository {
             "matchCenterLng" to lobby.matchCenterLng,
             "isMatchStarted" to lobby.isMatchStarted,
             "isHeadStartSkipped" to lobby.isHeadStartSkipped,
+            "isMatchEnded" to lobby.isMatchEnded,
+            "winnerText" to lobby.winnerText,
             "headStartMinutes" to lobby.headStartMinutes,
             "pingIntervalMinutes" to lobby.pingIntervalMinutes,
-            "players" to lobby.players.map { p ->
-                val pMap = mutableMapOf<String, Any?>(
-                    "id" to p.deviceId,
-                    "name" to p.nickname,
-                    "role" to p.role.name,
-                    "lat" to p.latitude,
-                    "lng" to p.longitude,
-                    "isTagged" to p.isTagged
-                )
-                if (p.lastPingLat != null) pMap["lastPingLat"] = p.lastPingLat
-                if (p.lastPingLng != null) pMap["lastPingLng"] = p.lastPingLng
-                pMap
-            },
+            "players" to lobby.players.map { toPlayerMap(it) },
+            "playerStates" to emptyMap<String, Any>(),
             "updatedAt" to currentTimeMillis()
         )
         val body = mapOf("fields" to lobbyData.mapValues { toFirestoreField(it.value) })
@@ -63,19 +72,7 @@ class IosLobbyRepository : LobbyRepository {
         val updatedPlayers = currentLobby.players.filter { it.deviceId != player.deviceId }.toMutableList()
         updatedPlayers.add(player)
 
-        val playersData = updatedPlayers.map { p ->
-            val pMap = mutableMapOf<String, Any?>(
-                "id" to p.deviceId,
-                "name" to p.nickname,
-                "role" to p.role.name,
-                "lat" to p.latitude,
-                "lng" to p.longitude,
-                "isTagged" to p.isTagged
-            )
-            if (p.lastPingLat != null) pMap["lastPingLat"] = p.lastPingLat
-            if (p.lastPingLng != null) pMap["lastPingLng"] = p.lastPingLng
-            pMap
-        }
+        val playersData = updatedPlayers.map { toPlayerMap(it) }
         val body = mapOf(
             "fields" to mapOf(
                 "players" to toFirestoreField(playersData),
@@ -93,19 +90,7 @@ class IosLobbyRepository : LobbyRepository {
         } else {
             val currentLobby = fetchLobby(lobbyId) ?: return@runCatching
             val updatedPlayers = currentLobby.players.filter { it.deviceId != playerId }
-            val playersData = updatedPlayers.map { p ->
-                val pMap = mutableMapOf<String, Any?>(
-                    "id" to p.deviceId,
-                    "name" to p.nickname,
-                    "role" to p.role.name,
-                    "lat" to p.latitude,
-                    "lng" to p.longitude,
-                    "isTagged" to p.isTagged
-                )
-                if (p.lastPingLat != null) pMap["lastPingLat"] = p.lastPingLat
-                if (p.lastPingLng != null) pMap["lastPingLng"] = p.lastPingLng
-                pMap
-            }
+            val playersData = updatedPlayers.map { toPlayerMap(it) }
             val body = mapOf(
                 "fields" to mapOf(
                     "players" to toFirestoreField(playersData),
@@ -129,7 +114,7 @@ class IosLobbyRepository : LobbyRepository {
         while (currentCoroutineContext().isActive) {
             val lobby = fetchLobby(lobbyId)
             emit(lobby)
-            delay(1500L)
+            delay(1000L)
         }
     }
 
@@ -142,66 +127,43 @@ class IosLobbyRepository : LobbyRepository {
         lastPingLat: Double?,
         lastPingLng: Double?
     ): Result<Unit> = runCatching {
-        val currentLobby = fetchLobby(lobbyId) ?: return@runCatching
-        val updatedPlayers = currentLobby.players.map { p ->
-            if (p.deviceId == playerId) {
-                p.copy(
-                    latitude = lat,
-                    longitude = lng,
-                    isTagged = isTagged,
-                    lastPingLat = lastPingLat ?: p.lastPingLat,
-                    lastPingLng = lastPingLng ?: p.lastPingLng
-                )
-            } else {
-                p
-            }
-        }
-        val playersData = updatedPlayers.map { p ->
-            val pMap = mutableMapOf<String, Any?>(
-                "id" to p.deviceId,
-                "name" to p.nickname,
-                "role" to p.role.name,
-                "lat" to p.latitude,
-                "lng" to p.longitude,
-                "isTagged" to p.isTagged
-            )
-            if (p.lastPingLat != null) pMap["lastPingLat"] = p.lastPingLat
-            if (p.lastPingLng != null) pMap["lastPingLng"] = p.lastPingLng
-            pMap
-        }
+        val safeKey = safePlayerKey(playerId)
+        val stateMap = mutableMapOf<String, Any>(
+            "id" to playerId,
+            "lat" to lat,
+            "lng" to lng,
+            "isTagged" to isTagged
+        )
+        if (lastPingLat != null) stateMap["lastPingLat"] = lastPingLat
+        if (lastPingLng != null) stateMap["lastPingLng"] = lastPingLng
+
         val body = mapOf(
             "fields" to mapOf(
-                "players" to toFirestoreField(playersData),
+                "playerStates" to toFirestoreField(mapOf(safeKey to stateMap)),
                 "updatedAt" to toFirestoreField(currentTimeMillis())
             )
         )
-        val url = "$baseUrl/$lobbyId?updateMask.fieldPaths=players&updateMask.fieldPaths=updatedAt"
-        httpPatch(url, toJson(body))
+        val url = "$baseUrl/$lobbyId?updateMask.fieldPaths=playerStates.$safeKey&updateMask.fieldPaths=updatedAt"
+        val success = httpPatch(url, toJson(body))
+        if (!success) error("Failed to update player state")
     }
 
     override suspend fun startMatch(lobbyId: String, players: List<PlayerNetworkState>): Result<Unit> = runCatching {
-        val playersData = players.map { p ->
-            val pMap = mutableMapOf<String, Any?>(
-                "id" to p.deviceId,
-                "name" to p.nickname,
-                "role" to p.role.name,
-                "lat" to p.latitude,
-                "lng" to p.longitude,
-                "isTagged" to p.isTagged
-            )
-            if (p.lastPingLat != null) pMap["lastPingLat"] = p.lastPingLat
-            if (p.lastPingLng != null) pMap["lastPingLng"] = p.lastPingLng
-            pMap
-        }
+        val playersData = players.map { toPlayerMap(it) }
         val body = mapOf(
             "fields" to mapOf(
                 "isMatchStarted" to toFirestoreField(true),
+                "isHeadStartSkipped" to toFirestoreField(false),
+                "isMatchEnded" to toFirestoreField(false),
+                "winnerText" to toFirestoreField(""),
                 "players" to toFirestoreField(playersData),
+                "playerStates" to toFirestoreField(emptyMap<String, Any>()),
                 "updatedAt" to toFirestoreField(currentTimeMillis())
             )
         )
-        val url = "$baseUrl/$lobbyId?updateMask.fieldPaths=isMatchStarted&updateMask.fieldPaths=players&updateMask.fieldPaths=updatedAt"
-        httpPatch(url, toJson(body))
+        val url = "$baseUrl/$lobbyId?updateMask.fieldPaths=isMatchStarted&updateMask.fieldPaths=isHeadStartSkipped&updateMask.fieldPaths=isMatchEnded&updateMask.fieldPaths=winnerText&updateMask.fieldPaths=players&updateMask.fieldPaths=playerStates&updateMask.fieldPaths=updatedAt"
+        val success = httpPatch(url, toJson(body))
+        if (!success) error("Failed to start match")
     }
 
     override suspend fun skipHeadStart(lobbyId: String): Result<Unit> = runCatching {
@@ -212,7 +174,39 @@ class IosLobbyRepository : LobbyRepository {
             )
         )
         val url = "$baseUrl/$lobbyId?updateMask.fieldPaths=isHeadStartSkipped&updateMask.fieldPaths=updatedAt"
-        httpPatch(url, toJson(body))
+        val success = httpPatch(url, toJson(body))
+        if (!success) error("Failed to skip head start")
+    }
+
+    override suspend fun endMatch(lobbyId: String, winnerText: String): Result<Unit> = runCatching {
+        val body = mapOf(
+            "fields" to mapOf(
+                "isMatchEnded" to toFirestoreField(true),
+                "winnerText" to toFirestoreField(winnerText),
+                "updatedAt" to toFirestoreField(currentTimeMillis())
+            )
+        )
+        val url = "$baseUrl/$lobbyId?updateMask.fieldPaths=isMatchEnded&updateMask.fieldPaths=winnerText&updateMask.fieldPaths=updatedAt"
+        val success = httpPatch(url, toJson(body))
+        if (!success) error("Failed to end match")
+    }
+
+    override suspend fun resetLobbyForRematch(lobbyId: String, players: List<PlayerNetworkState>): Result<Unit> = runCatching {
+        val playersData = players.map { toPlayerMap(it) }
+        val body = mapOf(
+            "fields" to mapOf(
+                "isMatchStarted" to toFirestoreField(false),
+                "isHeadStartSkipped" to toFirestoreField(false),
+                "isMatchEnded" to toFirestoreField(false),
+                "winnerText" to toFirestoreField(""),
+                "players" to toFirestoreField(playersData),
+                "playerStates" to toFirestoreField(emptyMap<String, Any>()),
+                "updatedAt" to toFirestoreField(currentTimeMillis())
+            )
+        )
+        val url = "$baseUrl/$lobbyId?updateMask.fieldPaths=isMatchStarted&updateMask.fieldPaths=isHeadStartSkipped&updateMask.fieldPaths=isMatchEnded&updateMask.fieldPaths=winnerText&updateMask.fieldPaths=players&updateMask.fieldPaths=playerStates&updateMask.fieldPaths=updatedAt"
+        val success = httpPatch(url, toJson(body))
+        if (!success) error("Failed to reset lobby")
     }
 
     private suspend fun fetchLobby(lobbyId: String): LobbyData? {
@@ -237,6 +231,7 @@ class IosLobbyRepository : LobbyRepository {
             val plainMap = extractFirestoreFields(fields)
 
             val isMatchStarted = plainMap["isMatchStarted"] as? Boolean ?: false
+            val isMatchEnded = plainMap["isMatchEnded"] as? Boolean ?: false
             val rawPlayers = plainMap["players"] as? List<*> ?: emptyList<Any>()
             val hostName = plainMap["hostName"] as? String ?: ""
             val updatedAt = (plainMap["updatedAt"] as? Number)?.toLong() ?: 0L
@@ -246,9 +241,9 @@ class IosLobbyRepository : LobbyRepository {
                 val pName = pMap["name"] as? String ?: ""
                 pName.contains("(Host)") || (hostName.isNotBlank() && pName.startsWith(hostName))
             }
-            val isStale = (updatedAt > 0L && (now - updatedAt) > 30 * 60 * 1000L)
+            val isStale = (updatedAt > 0L && (now - updatedAt) > 60 * 60 * 1000L)
 
-            if (isMatchStarted || rawPlayers.isEmpty() || !hasHost || isStale) {
+            if (isMatchStarted || isMatchEnded || rawPlayers.isEmpty() || !hasHost || isStale) {
                 return@mapNotNull null
             }
             parseLobby(docId, plainMap)
@@ -257,17 +252,29 @@ class IosLobbyRepository : LobbyRepository {
 
     private fun parseLobby(docId: String, data: Map<String, Any?>): LobbyData {
         val rawPlayers = data["players"] as? List<*> ?: emptyList<Any>()
+        val playerStates = data["playerStates"] as? Map<*, *>
+
         val parsedPlayers = rawPlayers.mapNotNull { item ->
             val pMap = item as? Map<*, *> ?: return@mapNotNull null
             val id = pMap["id"]?.toString() ?: return@mapNotNull null
             val name = pMap["name"]?.toString() ?: "Player"
             val roleStr = pMap["role"]?.toString() ?: Role.RUNNER.name
             val role = try { Role.valueOf(roleStr) } catch (e: Exception) { Role.RUNNER }
-            val lat = (pMap["lat"] as? Number)?.toDouble() ?: 0.0
-            val lng = (pMap["lng"] as? Number)?.toDouble() ?: 0.0
-            val isTagged = (pMap["isTagged"] as? Boolean) ?: false
-            val lastPingLat = (pMap["lastPingLat"] as? Number)?.toDouble()
-            val lastPingLng = (pMap["lastPingLng"] as? Number)?.toDouble()
+
+            val stateOverride = (playerStates?.get(safePlayerKey(id)) as? Map<*, *>)
+                ?: playerStates?.values?.firstOrNull { (it as? Map<*, *>)?.get("id")?.toString() == id } as? Map<*, *>
+
+            val lat = (stateOverride?.get("lat") as? Number)?.toDouble()
+                ?: (pMap["lat"] as? Number)?.toDouble() ?: 0.0
+            val lng = (stateOverride?.get("lng") as? Number)?.toDouble()
+                ?: (pMap["lng"] as? Number)?.toDouble() ?: 0.0
+            val isTagged = (stateOverride?.get("isTagged") as? Boolean)
+                ?: (pMap["isTagged"] as? Boolean) ?: false
+            val lastPingLat = (stateOverride?.get("lastPingLat") as? Number)?.toDouble()
+                ?: (pMap["lastPingLat"] as? Number)?.toDouble()
+            val lastPingLng = (stateOverride?.get("lastPingLng") as? Number)?.toDouble()
+                ?: (pMap["lastPingLng"] as? Number)?.toDouble()
+
             PlayerNetworkState(
                 deviceId = id,
                 nickname = name,
@@ -292,15 +299,13 @@ class IosLobbyRepository : LobbyRepository {
             matchCenterLng = (data["matchCenterLng"] as? Number)?.toDouble() ?: -122.4194,
             isMatchStarted = (data["isMatchStarted"] as? Boolean) ?: false,
             isHeadStartSkipped = (data["isHeadStartSkipped"] as? Boolean) ?: false,
+            isMatchEnded = (data["isMatchEnded"] as? Boolean) ?: false,
+            winnerText = (data["winnerText"] as? String) ?: "",
             headStartMinutes = (data["headStartMinutes"] as? Number)?.toInt() ?: 3,
             pingIntervalMinutes = (data["pingIntervalMinutes"] as? Number)?.toInt() ?: 2,
             players = parsedPlayers,
             updatedAt = (data["updatedAt"] as? Number)?.toLong() ?: 0L
         )
-    }
-
-    private fun currentTimeMillis(): Long {
-        return (NSDate().timeIntervalSince1970 * 1000.0).toLong()
     }
 
     private suspend fun httpGet(urlStr: String): String? = suspendCancellableCoroutine { cont ->
