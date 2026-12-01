@@ -82,7 +82,9 @@ actual fun GameMap(
     myDeviceId: String,
     myRole: Role,
     isHeadStart: Boolean,
-    pingAlpha: Float
+    pingAlpha: Float,
+    windowWidthDp: Float,
+    windowHeightDp: Float
 ) {
     val context = LocalContext.current
     val isMyRoleRunner = myRole == Role.RUNNER

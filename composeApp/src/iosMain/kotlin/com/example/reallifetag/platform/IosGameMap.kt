@@ -12,6 +12,9 @@ import platform.CoreLocation.*
 import platform.MapKit.*
 import platform.UIKit.*
 import platform.darwin.NSObject
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.pow
 
 class IosMapDelegate : NSObject(), MKMapViewDelegateProtocol {
     override fun mapView(mapView: MKMapView, rendererForOverlay: MKOverlayProtocol): MKOverlayRenderer {
@@ -58,11 +61,27 @@ actual fun GameMap(
     myDeviceId: String,
     myRole: Role,
     isHeadStart: Boolean,
-    pingAlpha: Float
+    pingAlpha: Float,
+    windowWidthDp: Float,
+    windowHeightDp: Float
 ) {
     val delegate = remember { IosMapDelegate() }
     val isMyRoleRunner = myRole == Role.RUNNER
     val playersSnapshot = players.toList()
+
+    // Match Google Maps Android ground span in meters for the same targetZoom and container dp size
+    val latRad = cameraTarget.latitude * (PI / 180.0)
+    val metersPerDp = (156543.03392 * cos(latRad)) / 2.0.pow(targetZoom.toDouble())
+    val widthMeters = if (windowWidthDp > 0f) {
+        (windowWidthDp.toDouble() * metersPerDp).coerceAtLeast(100.0)
+    } else {
+        (zoneRadiusMeters.toDouble() * 2.8).coerceAtLeast(150.0)
+    }
+    val heightMeters = if (windowHeightDp > 0f) {
+        (windowHeightDp.toDouble() * metersPerDp).coerceAtLeast(100.0)
+    } else {
+        (zoneRadiusMeters.toDouble() * 2.8).coerceAtLeast(150.0)
+    }
 
     UIKitView(
         modifier = modifier,
@@ -77,18 +96,14 @@ actual fun GameMap(
             }
         },
         update = { mapView ->
-            // Keep Camera Strictly Centered on the Middle of the Zone
+            // Keep Camera Strictly Centered on the Middle of the Zone with Android-equivalent map span
             val centerCoord = CLLocationCoordinate2DMake(cameraTarget.latitude, cameraTarget.longitude)
-            val baseDistance = (zoneRadiusMeters * 4.0).coerceAtLeast(500.0)
-            val distance = if (targetZoom > 0f) baseDistance else baseDistance
-            val heading = if (isMapLockedToHeading) targetBearing.toDouble() else 0.0
-            val camera = MKMapCamera.cameraLookingAtCenterCoordinate(
+            val region = MKCoordinateRegionMakeWithDistance(
                 centerCoordinate = centerCoord,
-                fromDistance = distance,
-                pitch = 0.0,
-                heading = heading
+                latitudinalMeters = heightMeters,
+                longitudinalMeters = widthMeters
             )
-            mapView.setCamera(camera, animated = false)
+            mapView.setRegion(region, animated = false)
 
             // Update Zone Circle Overlay
             mapView.removeOverlays(mapView.overlays)

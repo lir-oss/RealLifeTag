@@ -19,5 +19,7 @@ expect fun GameMap(
     myDeviceId: String,
     myRole: Role,
     isHeadStart: Boolean,
-    pingAlpha: Float
+    pingAlpha: Float,
+    windowWidthDp: Float = 0f,
+    windowHeightDp: Float = 0f
 )

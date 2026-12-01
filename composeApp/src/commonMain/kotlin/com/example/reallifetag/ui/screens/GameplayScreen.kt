@@ -296,7 +296,9 @@ fun GameplayScreen(
                 myDeviceId = myDeviceId,
                 myRole = myRole,
                 isHeadStart = isHeadStart,
-                pingAlpha = pingAlpha
+                pingAlpha = pingAlpha,
+                windowWidthDp = widthDp,
+                windowHeightDp = heightDp
             )
 
             // Enlarge / Collapse Map Button
