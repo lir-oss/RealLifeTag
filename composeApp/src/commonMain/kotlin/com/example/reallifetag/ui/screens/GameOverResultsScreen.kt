@@ -45,14 +45,15 @@ fun GameOverResultsScreen(
     val isMyRoleRunner = myRole == Role.RUNNER
     val isMyPlayerTagged = myPlayer?.isTagged ?: false
 
-    // Determine if You Won or Lost
-    val isHuntersWin = winnerText.contains("HUNTERS WIN", ignoreCase = true)
+    // Determine if You Won or Lost (team win condition)
+    val isCatchersWin = winnerText.contains("CATCHERS WIN", ignoreCase = true) ||
+            winnerText.contains("HUNTERS WIN", ignoreCase = true)
     val isRunnersWin = winnerText.contains("RUNNERS WIN", ignoreCase = true)
 
     val didIWin = if (isMyRoleRunner) {
-        isRunnersWin && !isMyPlayerTagged
+        isRunnersWin
     } else {
-        isHuntersWin
+        isCatchersWin
     }
 
     val totalRunners = players.count { it.role == Role.RUNNER }
@@ -142,7 +143,7 @@ fun GameOverResultsScreen(
                             text = if (isMyRoleRunner) {
                                 if (isMyPlayerTagged) "Captured ❌" else "Survived ✅"
                             } else {
-                                if (isHuntersWin) "Hunt Master 🏆" else "Time Expired ⏳"
+                                if (isCatchersWin) "Hunt Master 🏆" else "Time Expired ⏳"
                             },
                             color = Color.White,
                             fontWeight = FontWeight.Bold,

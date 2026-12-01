@@ -532,9 +532,10 @@ fun TagGameApp() {
                     }
 
                     // Check Win Conditions (game ends together for everyone)
+                    val totalRunners = players.count { it.role == Role.RUNNER }
                     val activeRunners = players.count { it.role == Role.RUNNER && !it.isTagged }
-                    if (activeRunners == 0 && players.isNotEmpty()) {
-                        triggerGameOverForAll("HUNTERS WIN! All runners captured.", pushToRemote = true)
+                    if (totalRunners > 0 && activeRunners == 0) {
+                        triggerGameOverForAll("CATCHERS WIN! All runners captured.", pushToRemote = true)
                     } else if (totalGameSeconds <= 0) {
                         if (isHost || isTestMatchMode) {
                             triggerGameOverForAll("RUNNERS WIN! Time expired with free runners remaining.", pushToRemote = true)
@@ -586,15 +587,17 @@ fun TagGameApp() {
 
                 if (lobby.isMatchEnded && stage != GameStage.GAME_OVER) {
                     val msg = lobby.winnerText.ifBlank {
+                        val total = players.count { it.role == Role.RUNNER }
                         val active = players.count { it.role == Role.RUNNER && !it.isTagged }
-                        if (active == 0) "HUNTERS WIN! All runners captured."
+                        if (total > 0 && active == 0) "CATCHERS WIN! All runners captured."
                         else "RUNNERS WIN! Time expired with free runners remaining."
                     }
                     triggerGameOverForAll(msg, pushToRemote = false)
                 } else if (stage == GameStage.ACTIVE_GAME) {
+                    val totalRunners = players.count { it.role == Role.RUNNER }
                     val activeRunners = players.count { it.role == Role.RUNNER && !it.isTagged }
-                    if (activeRunners == 0 && players.isNotEmpty()) {
-                        triggerGameOverForAll("HUNTERS WIN! All runners captured.", pushToRemote = true)
+                    if (totalRunners > 0 && activeRunners == 0) {
+                        triggerGameOverForAll("CATCHERS WIN! All runners captured.", pushToRemote = true)
                     }
                 }
             }
@@ -769,7 +772,8 @@ fun TagGameApp() {
                             if (index != -1) {
                                 val p = players[index].copy(isTagged = true)
                                 players[index] = p
-                                val allTaggedNow = players.count { it.role == Role.RUNNER && !it.isTagged } == 0
+                                val totalRunners = players.count { it.role == Role.RUNNER }
+                                val allTaggedNow = totalRunners > 0 && players.count { it.role == Role.RUNNER && !it.isTagged } == 0
                                 if (currentLobbyId.isNotBlank() && !isTestMatchMode) {
                                     scope.launch {
                                         val updateRes = lobbyRepository.updatePlayerLocation(
@@ -794,16 +798,16 @@ fun TagGameApp() {
                                             )
                                         }
                                         if (allTaggedNow) {
-                                            val endRes = lobbyRepository.endMatch(currentLobbyId, "HUNTERS WIN! All runners captured.")
+                                            val endRes = lobbyRepository.endMatch(currentLobbyId, "CATCHERS WIN! All runners captured.")
                                             if (endRes.isFailure) {
                                                 delay(500L)
-                                                lobbyRepository.endMatch(currentLobbyId, "HUNTERS WIN! All runners captured.")
+                                                lobbyRepository.endMatch(currentLobbyId, "CATCHERS WIN! All runners captured.")
                                             }
                                         }
                                     }
                                 }
                                 if (allTaggedNow) {
-                                    triggerGameOverForAll("HUNTERS WIN! All runners captured.", pushToRemote = false)
+                                    triggerGameOverForAll("CATCHERS WIN! All runners captured.", pushToRemote = false)
                                 }
                             }
                         },
